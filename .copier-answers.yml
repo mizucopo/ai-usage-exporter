@@ -1,4 +1,4 @@
-_commit: c168aa3
+_commit: 0356ad6
 _src_path: gh:mizucopo/repo-template
 author_email: mizu.copo@gmail.com
 author_name: みず
@@ -15,6 +15,7 @@ docker_registry: mizucopo
 docker_release_platforms:
 - linux/amd64
 - linux/arm64
+docker_release_smoke_offline: false
 docker_release_tag_prefix: ''
 docker_smoke_command: ''
 dockerfile_path: Dockerfile
