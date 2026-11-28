@@ -7,43 +7,74 @@ permissions:
   contents: read
 
 jobs:
-  docker-quality-checks:
-    runs-on: ubuntu-latest
+  docker-quality-platforms:
     strategy:
+      fail-fast: false
       matrix:
-        platform: [linux/amd64, linux/arm64]
+        include:
+          - platform: linux/amd64
+            runner: ubuntu-latest
+            emulated: false
+          - platform: linux/arm64
+            runner: ubuntu-latest
+            emulated: true
+    runs-on: ${{ matrix.runner }}
+
     env:
       DOCKERFILE_PATH: "Dockerfile"
       DOCKER_BUILD_CONTEXT: "."
       LOCAL_IMAGE: repo-template-smoke:${{ github.sha }}
       DOCKER_SMOKE_COMMAND: ""
-      DOCKER_PLATFORM: ${{ matrix.platform }}
+      DOCKER_QUALITY_PLATFORM: ${{ matrix.platform }}
+
     steps:
       - name: Check out repository
+        id: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - name: Set up QEMU
+      - name: Run repository pre-build checks
+        timeout-minutes: 10
+        run: bash -- .github/scripts/docker-quality-hook.sh before
+
+      - name: Set up QEMU for ARM64
+        if: matrix.emulated
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
         with:
           platforms: arm64
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Run Docker build checks
-        run: docker buildx build --check --file "$DOCKERFILE_PATH" "$DOCKER_BUILD_CONTEXT"
+        run: docker buildx build --check --platform "$DOCKER_QUALITY_PLATFORM" --file "$DOCKERFILE_PATH" "$DOCKER_BUILD_CONTEXT"
+
       - name: Build Docker image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: "."
           file: "Dockerfile"
+          platforms: ${{ matrix.platform }}
           load: true
           push: false
           tags: ${{ env.LOCAL_IMAGE }}
-          platforms: ${{ matrix.platform }}
-      - name: Verify Rust runtime and mocked scrape
-        run: |
-          docker run --rm --platform "$DOCKER_PLATFORM" \
-            --mount "type=bind,source=$PWD/.github/scripts/docker-smoke.sh,target=/tmp/smoke.sh,readonly" \
-            --entrypoint sh "$LOCAL_IMAGE" /tmp/smoke.sh
       - name: Run Docker smoke test
         if: ${{ env.DOCKER_SMOKE_COMMAND != '' }}
-        run: docker run --rm --entrypoint sh "$LOCAL_IMAGE" -eu -c "$DOCKER_SMOKE_COMMAND"
+        run: docker run --rm --platform "$DOCKER_QUALITY_PLATFORM" --entrypoint sh "$LOCAL_IMAGE" -eu -c "$DOCKER_SMOKE_COMMAND"
+
+      - name: Run repository post-build checks
+        timeout-minutes: 10
+        run: bash -- .github/scripts/docker-quality-hook.sh after
+      - name: Clean up repository test resources
+        if: always() && steps.checkout.outcome == 'success'
+        timeout-minutes: 5
+        run: bash -- .github/scripts/docker-quality-hook.sh cleanup
+
+  docker-quality-checks:
+    needs: docker-quality-platforms
+    if: always()
+    runs-on: ubuntu-latest
+    env:
+      PLATFORM_RESULT: ${{ needs.docker-quality-platforms.result }}
+    steps:
+      - name: Require all Docker platform checks
+        run: test "$PLATFORM_RESULT" = success
