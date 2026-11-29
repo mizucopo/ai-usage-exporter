@@ -8,66 +8,6 @@ permissions:
   contents: read
 
 jobs:
-  distribution-targets:
-    runs-on: ubuntu-latest
-    outputs:
-      matrix: ${{ steps.targets.outputs.matrix }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Read configured native targets
-        id: targets
-        run: |
-          python3 - <<'PY'
-          import json, os, runpy
-          from pathlib import Path
-          release = runpy.run_path('.github/scripts/release.py')
-          policy = json.loads(Path('.github/release.json').read_text())
-          targets = release['rust_config'](policy['publication']['rust'])['targets']
-          matrix = [{'target': target, 'runner': release['RUST_TARGETS'][target][0]} for target in targets]
-          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
-              output.write('matrix=' + json.dumps(matrix) + '\n')
-          PY
-
-  native-distribution:
-    needs: distribution-targets
-    strategy:
-      fail-fast: false
-      matrix:
-        include: ${{ fromJSON(needs.distribution-targets.outputs.matrix) }}
-    runs-on: ${{ matrix.runner }}
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Set up Python for distribution checks
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.14"
-      - name: Install Rust toolchain
-        run: rustup show
-      - name: Run additional native quality gates
-        if: matrix.target != 'x86_64-unknown-linux-gnu'
-        timeout-minutes: 15
-        run: |
-          cargo fmt --all --check
-          cargo clippy --locked --all-targets --all-features -- -D warnings
-          cargo test --locked --all-targets --all-features
-      - name: Verify archive, checksum and packaged exporter with mock Codex
-        timeout-minutes: 15
-        env:
-          DISTRIBUTION_TARGET: ${{ matrix.target }}
-          DISTRIBUTION_OUTPUT: ${{ runner.temp }}/native-distribution
-        run: python -I tests/release_smoke.py --target "$DISTRIBUTION_TARGET" --output "$DISTRIBUTION_OUTPUT"
-      - name: Retain verified distribution
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ${{ format('native-distribution-{0}', matrix.target) }}
-          path: ${{ runner.temp }}/native-distribution/${{ matrix.target }}
-          if-no-files-found: error
-
   rust-quality-checks:
     runs-on: ubuntu-latest
     steps:
@@ -83,3 +23,67 @@ jobs:
           cargo fmt --all --check
           cargo clippy --locked --all-targets --all-features -- -D warnings
           cargo test --locked --all-targets --all-features
+
+  distribution-targets:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.targets.outputs.matrix }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Python for distribution settings
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+      - name: Read configured native targets
+        id: targets
+        run: python -I .github/scripts/rust-native-pr.py matrix
+
+  native-distribution:
+    needs: distribution-targets
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.distribution-targets.outputs.matrix) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Python for distribution checks
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+      - name: Install native Rust target
+        run: |
+          rustup show
+          rustup target add "$NATIVE_PR_TARGET"
+        env:
+          NATIVE_PR_TARGET: ${{ matrix.target }}
+      - name: Run additional native quality gates
+        if: matrix.target != 'x86_64-unknown-linux-gnu'
+        timeout-minutes: 15
+        run: |
+          cargo fmt --all --check
+          cargo clippy --locked --all-targets --all-features -- -D warnings
+          cargo test --locked --all-targets --all-features
+
+      - name: Verify packaged Rust application
+        timeout-minutes: 20
+        env:
+          NATIVE_PR_TARGET: ${{ matrix.target }}
+          NATIVE_PR_ARTIFACT_DIR: ${{ runner.temp }}/native-distribution
+        run: python -I .github/scripts/rust-native-pr.py
+      - name: Retain verified distribution
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ format('native-distribution-{0}', matrix.target) }}
+          path: ${{ runner.temp }}/native-distribution/${{ matrix.target }}
+          if-no-files-found: error
