@@ -1,4 +1,4 @@
-_commit: 0356ad6
+_commit: 756a1c6
 _src_path: gh:mizucopo/repo-template
 author_email: mizu.copo@gmail.com
 author_name: みず
@@ -22,6 +22,7 @@ dockerfile_path: Dockerfile
 project_description: AI usage exporter
 project_name: ai-usage-exporter
 project_version: 0.3.1
+repo_template_policy_ruleset_source: false
 rust_cli_release_profile: thin-lto-strip
 rust_release_targets:
 - x86_64-unknown-linux-gnu
