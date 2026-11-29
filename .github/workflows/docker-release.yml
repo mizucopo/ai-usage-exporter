@@ -99,10 +99,11 @@ jobs:
           RUST_RELEASE_DIR: ${{ runner.temp }}/rust-release
           GH_TOKEN: ${{ github.token }}
         run: python -I .github/scripts/release.py rust-build
-      - name: Verify packaged exporter with mock Codex
+      - name: Verify packaged product behavior
         env:
           RUST_RELEASE_DIR: ${{ runner.temp }}/rust-release
-        run: python -I tests/release_smoke.py --target "$RUST_RELEASE_TARGET" --output "$RUST_RELEASE_DIR" --verify-existing
+          RUST_RELEASE_VERIFY_SCRIPT: "tests/release_smoke.py"
+        run: python -I "./$RUST_RELEASE_VERIFY_SCRIPT" --target "$RUST_RELEASE_TARGET" --output "$RUST_RELEASE_DIR" --verify-existing
       - name: Retain verified Rust distribution
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
