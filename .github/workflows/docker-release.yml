@@ -388,7 +388,7 @@ jobs:
         with:
           pattern: rust-release-*
           path: ${{ runner.temp }}/rust-release
-      - name: Add release downloads
+      - name: Complete GitHub Release distribution
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_ID: ${{ steps.create-release.outputs.release_id || steps.release-state.outputs.release_id }}
