@@ -585,10 +585,13 @@ class Git:
             .strip()
         )
 
-    def tag_object(self, commit, tag, tag_numbering=False):
+    def tag_object(self, commit, tag, tag_numbering=False, trailers=""):
         ident = self.text("var", "GIT_COMMITTER_IDENT")
         subject = f"{TAURI_NUMBERING_TAG}{tag}" if tag_numbering else f"Release {tag}"
-        data = f"object {commit}\ntype commit\ntag {tag}\ntagger {ident}\n\n{subject}\n"
+        data = (
+            f"object {commit}\ntype commit\ntag {tag}\ntagger {ident}\n\n"
+            f"{subject}\n{trailers}"
+        )
         return self.command("mktag", data=data.encode()).decode().strip()
 
 
@@ -1510,7 +1513,7 @@ def initial_baseline_version(git, baseline, introduction, policy):
     return baseline, version
 
 
-def prepare(git, gh, run_id, control_commit=None):
+def prepare(git, gh, run_id, control_commit=None, *, tag_trailers=None):
     for _ in range(3):
         candidate = preparation_input(git, gh, run_id, control_commit)
         if candidate is None:
@@ -1596,10 +1599,12 @@ def prepare(git, gh, run_id, control_commit=None):
             history = records(git, main)
             if next(iter(history), None) != candidate["last"]:
                 continue
-            tag = git.tag_object(commit, tag_name, tag_numbering=True)
         else:
-            tag = git.tag_object(commit, tag_name)
             refs.append(f"{commit}:refs/heads/main")
+        tag_options = {"trailers": tag_trailers(plan, version)} if tag_trailers else {}
+        if tag_numbering:
+            tag_options["tag_numbering"] = True
+        tag = git.tag_object(commit, tag_name, **tag_options)
         refs.append(f"{tag}:refs/tags/{tag_name}")
         try:
             git.command("push", "--atomic", "origin", *refs)
@@ -1671,13 +1676,168 @@ def checked_release_id(release, plan):
     return release_id
 
 
-def create_release(gh, plan, *, target_sha=None):
+def previous_release_tag(git, tag, prerelease, releases):
+    candidates = {
+        row["tag_name"]: row["published_at"]
+        for row in releases
+        if row["tag_name"] != tag
+        and row.get("draft") is False
+        and row.get("prerelease") is prerelease
+        and row.get("published_at")
+    }
+    if not candidates:
+        return None
+    # Tag-numbered Tauri releases are siblings of main, with the source
+    # commit as their parent. All other releases tag the history directly.
+    history = {
+        sha: index for index, sha in enumerate(git.ancestors(f"refs/tags/{tag}"))
+    }
+    matches = []
+    refs = git.text(
+        "for-each-ref",
+        "--format=%(refname:strip=2)%00%(objectname)%00%(*objectname)%00%(contents:subject)",
+        "refs/tags",
+    )
+    for row in refs.split("\n"):
+        if not row:
+            continue
+        name, oid, peeled, subject = row.split("\0", 3)
+        if name not in candidates:
+            continue
+        commit = peeled or oid
+        if commit not in history and subject == TAURI_NUMBERING_TAG + name:
+            commit = git.text("rev-parse", f"refs/tags/{name}^")
+        if (position := history.get(commit)) is not None and position > 0:
+            matches.append((-position, candidates[name], name))
+    return max(matches)[2] if matches else None
+
+
+CHANGELOG = re.compile(r"^\*\*Full Changelog\*\*: (.+)$", re.MULTILINE)
+DRAFT_SUPPLEMENT = "<!-- repo-template:release-supplement -->\n"
+
+
+def generate_notes(gh, tag, **options):
+    return gh.repo(
+        "/releases/generate-notes",
+        method="POST",
+        payload={"tag_name": tag, **options},
+    )["body"]
+
+
+def format_note_sections(sections, path=()):
+    lines = sections[path]
+    if path or lines:
+        yield "\n".join((*path[-1:], *lines))
+    for child in sections:
+        if child and child[:-1] == path:
+            yield from format_note_sections(sections, child)
+
+
+def initial_release_notes(git, gh, tag, notes):
+    # Auto can select a tag outside the series. Recover the earlier history
+    # through the same GitHub generator, including its categories and filters.
+    revision = f"refs/tags/{tag}"
+    seen = {tag}
+    sections = {(): {}}
+    while True:
+        link = CHANGELOG.search(notes)
+        content = notes[: link.start()] if link else notes
+        headings = []
+        path = ()
+        for line in content.splitlines():
+            if match := re.match(r"^(#{1,6}) ", line):
+                depth = len(match[1])
+                while headings and headings[-1][0] >= depth:
+                    headings.pop()
+                headings.append((depth, line))
+                path = tuple(title for _, title in headings)
+                sections.setdefault(path, {})
+            elif line.strip():
+                sections[path][line] = None
+        path = parse.urlsplit(link[1]).path if link else ""
+        compare = path.partition("/compare/")[2]
+        if not compare:
+            break
+        start, separator, _ = compare.partition("...")
+        require(separator and start, "Invalid GitHub changelog comparison")
+        previous = parse.unquote(start).removeprefix("refs/tags/")
+        ref = f"refs/tags/{previous}"
+        base = git.text("merge-base", revision, ref)
+        if base == git.text("rev-parse", ref + "^{commit}"):
+            next_tag = previous
+            options = {}
+        else:
+            next_tag = f"repo-template-notes/{base}"
+            options = {"target_commitish": base}
+        require(next_tag not in seen, "GitHub changelog comparison did not advance")
+        seen.add(next_tag)
+        notes = generate_notes(gh, next_tag, **options)
+        revision = base
+    return "\n\n".join(format_note_sections(sections))
+
+
+def release_notes(git, gh, plan, releases, supplement=""):
+    tag = plan["release_tag"]
+    previous = previous_release_tag(git, tag, plan["is_prerelease"], releases)
+    options = {"previous_tag_name": previous} if previous is not None else {}
+    notes = generate_notes(gh, tag, **options)
+    changelog = CHANGELOG.search(notes)
+    if previous is None and changelog and "/compare/" in changelog[1]:
+        notes = initial_release_notes(git, gh, tag, notes)
+        changelog = None
+    if not changelog:
+        server = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
+        encoded_tag = parse.quote(tag, safe="")
+        if previous is None:
+            path = f"commits/{encoded_tag}"
+        else:
+            encoded_previous = parse.quote(previous, safe="")
+            path = f"compare/{encoded_previous}...{encoded_tag}"
+        url = f"{server}/{gh.repository}/{path}"
+        notes = f"{notes.rstrip()}\n\n**Full Changelog**: {url}"
+    heading = "## What's Changed"
+    if heading not in notes.splitlines():
+        notes = heading + "\n\n" + notes.lstrip()
+    return "\n\n".join(
+        part for part in (notes.strip(), supplement.strip("\r\n")) if part
+    )
+
+
+def draft_release_notes(git, gh, plan, body):
+    if body.startswith(DRAFT_SUPPLEMENT):
+        supplement = body.removeprefix(DRAFT_SUPPLEMENT)
+    else:
+        # Older drafts stored the API-generated text directly. Keep any text
+        # after GitHub's changelog and generate the comparison again.
+        link = CHANGELOG.search(body)
+        server = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
+        release_url = f"{server}/{gh.repository}/"
+        previous_notes = (release_url + "compare/", release_url + "commits/")
+        prefix = body[: link.start()].lstrip() if link else body
+        generated_pr = re.search(
+            r"^\* .+ in " + re.escape(release_url) + r"pull/\d+$",
+            prefix,
+            re.MULTILINE,
+        )
+        if (
+            link
+            and link[1].startswith(previous_notes)
+            and (not prefix or prefix.startswith("## What's Changed") or generated_pr)
+        ):
+            supplement = body[link.end() :]
+        else:
+            supplement = body
+    return release_notes(git, gh, plan, gh.pages("/releases"), supplement)
+
+
+def create_release(gh, plan, *, git=None, target_sha=None):
     require(
         target_sha is None or re.fullmatch(r"[0-9a-f]{40}", target_sha),
         "Invalid GitHub Release target SHA",
     )
     tag = plan["release_tag"]
-    matches = [r for r in gh.pages("/releases") if r["tag_name"] == tag]
+    releases = gh.pages("/releases")
+    matches = [r for r in releases if r["tag_name"] == tag]
     require(len(matches) <= 1, "Multiple GitHub Releases match the tag")
     if matches:
         require(
@@ -1690,13 +1850,13 @@ def create_release(gh, plan, *, target_sha=None):
         "Git tag must exist before creating a GitHub Release",
     )
     notes_path = os.environ.get("RELEASE_NOTES_PATH")
-    if notes_path:
-        body = Path(notes_path).read_text()
-    else:
-        body = gh.repo(
-            "/releases/generate-notes", method="POST", payload={"tag_name": tag}
-        )["body"]
+    supplement = Path(notes_path).read_text() if notes_path else ""
     draft = os.environ.get("RELEASE_DRAFT") == "true"
+    body = (
+        DRAFT_SUPPLEMENT + supplement
+        if draft
+        else release_notes(git or Git(), gh, plan, releases, supplement)
+    )
     payload = {
         "tag_name": tag,
         "name": tag,
@@ -1719,32 +1879,10 @@ def create_release(gh, plan, *, target_sha=None):
     return release_id
 
 
-def distribution_body(body, assets, images, *, draft_tag=None):
+def distribution_body(body, images, *, keep_legacy_downloads=False):
     lines = []
-    downloads = [
-        asset
-        for asset in assets
-        if asset.get("state") == "uploaded" and asset.get("size", 0) > 0
-    ]
-    if downloads:
-        lines = ["## Downloads", ""]
-        for asset in downloads:
-            name = asset["name"].replace("[", r"\[").replace("]", r"\]")
-            url = asset["browser_download_url"]
-            if draft_tag is not None:
-                endpoint = parse.urlsplit(url)
-                draft_path = re.fullmatch(
-                    r"(.*/releases/download/)untagged-[^/]+(/[^/]+)", endpoint.path
-                )
-                if draft_path:
-                    # GitHub replaces the draft tag when this release is published.
-                    path = (
-                        draft_path[1] + parse.quote(draft_tag, safe="") + draft_path[2]
-                    )
-                    url = parse.urlunsplit(endpoint._replace(path=path))
-            lines.append(f"- [{name}](<{url}>)")
     if images:
-        lines += ["", "## Docker Images", ""]
+        lines = ["## Docker Images", ""]
         for image in images:
             repository = image["repository"]
             if image.get("registry", "dockerhub") == "ecr":
@@ -1774,12 +1912,19 @@ def distribution_body(body, assets, images, *, draft_tag=None):
         re.MULTILINE | re.DOTALL,
     )
     if DOWNLOADS_START in body or DOWNLOADS_END in body:
+        existing = pattern.search(body)
         require(
             body.count(DOWNLOADS_START) == body.count(DOWNLOADS_END) == 1
-            and len(pattern.findall(body)) == 1,
-            "Malformed release downloads block",
+            and existing is not None,
+            "Malformed release distribution block",
         )
-        return pattern.sub(lambda _: block, body)
+        if keep_legacy_downloads and images:
+            start = DOWNLOADS_START + newline
+            docker_heading = newline + "## Docker Images" + newline
+            legacy, heading, _ = existing[0].partition(docker_heading)
+            if heading and legacy.startswith(start + "## Downloads" + newline):
+                block = legacy + newline + block.removeprefix(start)
+        return body[: existing.start()] + block + body[existing.end() :]
     return body + (newline * 2 if body and block else "") + block
 
 
@@ -2211,11 +2356,9 @@ def distribution(git, gh, plan):
     require(
         checked_release_id(release, plan) == release_id, "GitHub Release ID differs"
     )
-    draft_tag = tag if release["draft"] else None
-    assets = gh.pages(f"/releases/{release['id']}/assets")
     if os.environ.get("BUILD_RUST_BINARY") == "true":
-        rust_asset(git, gh, release, plan, assets)
         assets = gh.pages(f"/releases/{release['id']}/assets")
+        rust_asset(git, gh, release, plan, assets)
     for image in plan["images"]:
         require(
             image_digest(image) is not None,
@@ -2225,16 +2368,15 @@ def distribution(git, gh, plan):
     require(
         checked_release_id(release, plan) == release_id, "GitHub Release ID differs"
     )
-    body = release.get("body") or ""
-    updated = distribution_body(body, assets, plan["images"], draft_tag=draft_tag)
-    payload = {}
-    if updated != body:
-        payload["body"] = updated
     if release["draft"]:
-        payload.update(
-            draft=False, prerelease=plan["is_prerelease"], make_latest="false"
-        )
-    if payload:
+        body = release.get("body") or ""
+        notes = draft_release_notes(git, gh, plan, body)
+        payload = {
+            "body": distribution_body(notes, plan["images"]),
+            "draft": False,
+            "prerelease": plan["is_prerelease"],
+            "make_latest": "false",
+        }
         gh.repo(f"/releases/{release['id']}", method="PATCH", payload=payload)
 
 
@@ -2357,7 +2499,7 @@ def complete_image_owners(git, gh, plan):
             )
     body = release.get("body") or ""
     require(
-        distribution_body(body, assets, plan["images"]) == body,
+        distribution_body(body, plan["images"], keep_legacy_downloads=True) == body,
         "Release distribution is incomplete",
     )
     if (
@@ -2440,11 +2582,13 @@ def main():
             "rust-matrix",
             "rust-build",
             "create",
+            "notes",
         ],
     )
     parser.add_argument("--root", default=".")
     parser.add_argument("--image-tag")
     parser.add_argument("--verify-target-sha", action="store_true")
+    parser.add_argument("--draft-response", type=Path)
     args = parser.parse_args()
     git = Git(args.root)
     if args.action == "checkout-numbered":
@@ -2466,9 +2610,11 @@ def main():
             classification(pr)
         return
     require(os.environ.get("GITHUB_REF") == "refs/heads/main", "Release requires main")
-    if args.action in {"intent", "prepare"}:
-        action = intent if args.action == "intent" else prepare
-        values = action(git, gh, os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_SHA"])
+    if args.action == "intent":
+        values = intent(git, gh, os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_SHA"])
+    elif args.action == "prepare":
+        run_id, control_commit = os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_SHA"]
+        values = prepare(git, gh, run_id, control_commit)
     else:
         plan = checkout_plan(git)
         if args.action == "plan":
@@ -2479,11 +2625,25 @@ def main():
                 "release_id": create_release(
                     gh,
                     plan["publication"],
+                    git=git,
                     target_sha=os.environ["RELEASE_SHA"]
                     if args.verify_target_sha
                     else None,
                 )
             }
+        elif args.action == "notes":
+            publication_plan = plan["publication"]
+            if args.draft_response:
+                draft = json.loads(args.draft_response.read_text())
+                checked_release_id(draft, publication_plan)
+                require(draft["draft"], "Expected a GitHub Release draft")
+                body = draft_release_notes(
+                    git, gh, publication_plan, draft.get("body") or ""
+                )
+            else:
+                body = release_notes(git, gh, publication_plan, gh.pages("/releases"))
+            print(body)
+            return
         elif args.action == "rust-matrix":
             values = {
                 "rust_matrix": json.dumps(

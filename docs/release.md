@@ -68,13 +68,19 @@ n8n-extended のようにラベルなしで未公開の上流更新が main に�
 
 更新 PR の作成と検証、マージ、実公開、既存 run の再実行はそれぞれの作業範囲に従う。テンプレートの未マージ変更を利用先 main へ直接適用しない。
 
+## GitHub Release の表示
+
+共通公開ワークフローは GitHub の自動生成ノートを使う。同じ系列（対象タグの first-parent 履歴、同じ安定版・プレリリース区分）にある直前の公開済み Release を Full Changelog の比較元にする。Tauri のタグ採番では採番 commit の親を系列判定に使う。初回はタグまでの履歴を表示する。GitHub が別系列を自動で比較元に選んだ場合は、同じ自動生成 API でそれ以前の履歴を補い、タグまでの変更をまとめる。ドラフトを公開する直前に比較元を確定する。
+
+変更 PR がない場合も What's Changed と Full Changelog を表示する。Contributors と Assets の表示は GitHub が行う。添付した ZIP、署名、チェックサムは Assets に表示し、Docker image の参照と製品固有の配布情報は本文に記載する。
+
 ## Docker 所有記録の完了後整理
 
-標準 Docker Release と Docker project pipeline は、同じ `cleanup-image-owners` job を使う。`release-main` の直列化を保持し、公開 job（全 image・Rust 配布物・Downloads の更新・draft 公開）と必要な `promote-latest` が成功した後だけ実行する。prerelease と `latest_image: null` は Latest job の skip を許す。失敗・キャンセル・進行中・部分公開では記録を残す。cleanup のみ失敗した場合も公開は維持し、全 job を再実行して再確認する。
+標準 Docker Release と Docker project pipeline は、同じ `cleanup-image-owners` job を使う。`release-main` の直列化を保持し、公開 job（全 image・Rust 配布物・Docker image 参照の更新・draft 公開）と必要な `promote-latest` が成功した後だけ実行する。prerelease と `latest_image: null` は Latest job の skip を許す。失敗・キャンセル・進行中・部分公開では記録を残す。cleanup のみ失敗した場合も公開は維持し、全 job を再実行して再確認する。
 
-共通 `release.py image-owner-complete` は採番 trailer の元 run ID と Actions API の最新 attempt・job 結果を照合する（`actions: read` が必要）。公開 Release の tag・ID・分類、全 image の registry digest、同じ run の検証済み Rust manifest・配布物と対応する asset（実行ファイルを作らない library-only 等は archive 不要）、現在の Downloads 本文を再確認する。公開 archive の digest（API 未提供なら実 bytes）から checksum を求め、公開済み `.sha256` の実内容と名前を照合する。不一致・asset の欠落や重複・API/ダウンロード失敗では証拠の保存と所有記録の削除前に停止する。再ビルドによる圧縮 bytes の違いは許し、公開済み archive を上書きしない。最新の完成済み安定版なら GitHub Latest と Docker latest の digest も確認する。古い版は新しい Latest を巻き戻さない。
+共通 `release.py image-owner-complete` は採番 trailer の元 run ID と Actions API の最新 attempt・job 結果を照合する（`actions: read` が必要）。公開 Release の tag・ID・分類、全 image の registry digest、同じ run の検証済み Rust manifest・配布物と対応する asset（実行ファイルを作らない library-only 等は archive 不要）、本文の Docker image 参照を再確認する。公開 archive の digest（API 未提供なら実 bytes）から checksum を求め、公開済み `.sha256` の実内容と名前を照合する。不一致・asset の欠落や重複・API/ダウンロード失敗では証拠の保存と所有記録の削除前に停止する。再ビルドによる圧縮 bytes の違いは許し、公開済み archive を上書きしない。最新の完成済み安定版なら GitHub Latest と Docker latest の digest も確認する。古い版は新しい Latest を巻き戻さない。
 
-全 image の所有記録 ref が `RELEASE_SHA` と一致することを確認してから、Release 本文の専用 HTML comment `repo-template:image-owners:v1` に schema・採番 SHA・release tag・全 image の宣言（registry/account/region/repository/tag を含む）と digest を保存し、読み返して確認する。既存の記録が異なる場合は書き換えない。リリースノートと Downloads は保持する。この証拠は既存の Git ref・Release と同じ repository の書き込み権限を信頼する。Release 編集時も専用 comment を保持する。
+全 image の所有記録 ref が `RELEASE_SHA` と一致することを確認してから、Release 本文の専用 HTML comment `repo-template:image-owners:v1` に schema・採番 SHA・release tag・全 image の宣言（registry/account/region/repository/tag を含む）と digest を保存し、読み返して確認する。既存の記録が異なる場合は書き換えない。リリースノートと Docker image 参照は保持する。この証拠は既存の Git ref・Release と同じ repository の書き込み権限を信頼する。Release 編集時も専用 comment を保持する。
 
 その後、公開計画にある `refs/heads/automation/docker-images/<image-tag>` だけを削除する。各 ref を読み直し、`--force-with-lease=<ref>:<RELEASE_SHA>` を付けて削除するため、別 SHA への競合では停止する。既に削除済みなら成功する。途中で一部だけ削除された場合も Release の証拠は残り、全 job の再実行で再確認・再試行できる。image、Release、Git tag、main、通常の作業 branch は削除しない。
 
@@ -112,11 +118,11 @@ Docker Release（Rust の有無にかかわらず）と Docker project pipeline 
 | `aarch64-pc-windows-msvc`  | `windows-11-arm` (ARM64)       | `<package>-<tag>-windows-arm64.zip`   |
 | `aarch64-apple-darwin`     | `macos-latest` (Apple Silicon) | `<package>-<tag>-macos-arm64.tar.gz`  |
 
-各 archive の隣に `<archive>.sha256` を添付する。形式は SHA-256 の小文字 hexadecimal、空白二つ、archive の実名、改行。既存 Linux の archive 名・default features・実行権限を維持する。Windows は `.exe`、macOS/Linux は executable を archive 直下へ置く。tag の `+build` は実名に保持し、`/` 等はファイル名で percent encode、upload URL ではさらに transport 用 encode を行う。Downloads は公開前に GitHub へ再照会した添付ファイルの実名と `browser_download_url` を載せ、予測 URL は作らない。
+各 archive の隣に `<archive>.sha256` を添付する。形式は SHA-256 の小文字 hexadecimal、空白二つ、archive の実名、改行。既存 Linux の archive 名・default features・実行権限を維持する。Windows は `.exe`、macOS/Linux は executable を archive 直下へ置く。tag の `+build` は実名に保持し、`/` 等はファイル名で percent encode、upload URL ではさらに transport 用 encode を行う。添付ファイルは GitHub の Assets に表示される。
 
 採番 commit にある `.github/release.json` の `publication.rust.targets` から matrix を読み、全 runner が同じ `release_sha` を checkout・採番記録と tag を検証する。既存設定で optional な `Cargo.lock` が無い binary project は、旧品質 gate と同様に `cargo generate-lockfile` で build 前に作る。存在する lock は保持し、library のみなら作らない。各 runner は `cargo build --release --locked --package <package> --bins --target <target>` の Cargo artifact から実行ファイルを集め、archive を別 directory へ展開し、各 executable を `smoke_args`（既定 `["--help"]`）で起動する。起動の timeout は各 30 秒。native OS / CPU と target が一致しなければ失敗する。ARM64 クロスビルド成功を実行確認として扱わない。依存機能の実動作や署名・notarization・一般利用者環境での起動は、この最小 smoke と別の製品検証である。
 
-全 target の build・展開・起動成功後、共通公開 job が manifest の commit/tag/target/package/native smoke、archive 名・内容・checksum と target 間の executable 一致を検証する。不足・不一致では公開しない。全 archive と checksum の upload と照会、Docker の場合は image 照会、Downloads の本文更新が揃った時点で draft を公開する。失敗時には採番 commit/tag と draft を残す。元 run の再実行は完成済み asset を上書きせず、不足分と incomplete asset のみ継続する。再ビルドで圧縮 bytes が変わっても、checksum は保持した GitHub archive の digest（未提供なら実 bytes）から作る。既存の完成済み checksum が archive と違えば停止する。公開済み Release の不足 asset は補完せず停止する。
+全 target の build・展開・起動成功後、共通公開 job が manifest の commit/tag/target/package/native smoke、archive 名・内容・checksum と target 間の executable 一致を検証する。不足・不一致では公開しない。全 archive と checksum の upload と照会、Docker の場合は image 照会、Docker image 参照の本文更新が揃った時点で draft を公開する。失敗時には採番 commit/tag と draft を残す。元 run の再実行は完成済み asset を上書きせず、不足分と incomplete asset のみ継続する。再ビルドで圧縮 bytes が変わっても、checksum は保持した GitHub archive の digest（未提供なら実 bytes）から作る。既存の完成済み checksum が archive と違えば停止する。公開済み Release の不足 asset は補完せず停止する。
 
 ### 製品固有処理との境界
 
