@@ -36,14 +36,14 @@ build context に含めても runtime image への包含は別です。Dockerfil
 ## Docker PR 検証
 
 - `docker_quality_platforms` が空なら従来どおり単一 Ubuntu job。AMD64/ARM64 を選択すると検証を runner ごとに分け、必須チェック名 `docker-quality-checks` は全 runner の成功を確認する集約 job に残ります。ARM64 は既定で native Ubuntu runner、`docker_quality_arm_mode=qemu` の場合だけ AMD64 runner 上で QEMU を有効にします。
-- `docker_quality_test_target` は Dockerfile の任意のテスト用 stage を build し、ローカルの `DOCKER_TEST_IMAGE` として読み込みます。通常の runtime image は別に build されます。既定の Dockerfile/context と `.dockerignore` を両方で使います。
-- `docker_smoke_offline=true` で PR と公開のコンテナ内スモークに `--network none` を付けます。
-- `use_docker_quality_hook=true` の場合、製品が所有する `.github/scripts/docker-quality-hook.sh` を repository root から `before`（10 分）、`after`（10 分）、`cleanup`（5 分）の順に呼びます。最初の2段階は成功時のみ、cleanup は checkout 後なら失敗時も実行します。未使用の phase は成功で戻し、cleanup は何度呼んでも安全にします。
+- Dockerfile に `test` ステージがあればそれを build し、ローカルの `DOCKER_TEST_IMAGE` として読み込みます。通常の runtime image は別に build されます。既定の Dockerfile/context と `.dockerignore` を両方で使います。
+- PR と公開のコンテナ内スモークに `--network none` を付けます。
+- 製品が所有する `.github/scripts/docker-quality-hook.sh` があれば repository root から `before`（10 分）、`after`（10 分）、`cleanup`（5 分）の順に呼びます。最初の2段階は成功時のみ、cleanup は checkout 後なら失敗時も実行します。未使用の phase は成功で戻し、cleanup は何度呼んでも安全にします。
 - hook は `DOCKERFILE_PATH`、`DOCKER_BUILD_CONTEXT`、`LOCAL_IMAGE`、選択時の `DOCKER_QUALITY_PLATFORM`、`DOCKER_TEST_IMAGE` を使えます。製品の UID/GID や /health、cache 権限、ポート等の検証はここに置きます。読み取り専用 PR job で公開や認証を行わず、新規 clone から hook を実行して失敗時もリソースが残らないことを確認します。
 
 ## 任意の Docker Release 検証
 
-- 追加の argv スモークにも PR と共通の `docker_smoke_offline` が適用されます。
-- `docker_release_additional_smokes` は同じイメージに追加で実行する argv 配列です。例えば `[[example, --help]]` は、文字列をシェル評価せずに実行します。
-- 標準 smoke だけで表現できない製品固有検証は、`docker_release_smoke_script` に repository 相対の Bash スクリプトを指定します。引数は検証済みのローカルイメージ名 `release-check` です。公開やログインは行わず、必要なネットワーク分離をそのテストで明示します。
+- `tests/docker_release_checks.sh` があると、採番コミットを読み取り専用ジョブで検証します。
+
+- 追加の検証は `tests/docker_smoke.sh` に置きます。引数は検証済みのローカルイメージ名 `release-check` です。公開やログインは行わず、必要なネットワーク分離をそのテストで明示します。
 - Rust の Docker 公開では Clippy・テスト・リリースビルドに `--locked` を付けます。`tests/release_smoke.py` があれば、ネイティブ PR と公開で作成済みのアーカイブを検証します。
