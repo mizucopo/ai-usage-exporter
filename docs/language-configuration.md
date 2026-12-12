@@ -12,13 +12,8 @@ repo-template 側を変更してから、専用ブランチで通常の `copier 
 - ツールチェーンは Copier の `rust_version` で選ぶ。Cargo の `rust-version`（MSRV）、
   リリース済みバージョン、workspace、crate 名、依存・features、`Cargo.lock`、
   build script と配布時の追加処理は製品側で管理する。
-- `rust_cli_release_profile=thin-lto-strip` は `Cargo.toml` に
-  `[profile.release]` の thin LTO と strip を生成する任意設定。既定の `default` は
-  profile を追加しない。Tauri には適用しない。
-- 既存の手書き profile がこの2項目と等価な standalone CLI は、移行ブランチで
-  重複する節を除いてから opt-in し、最終差分で設定値とビルド結果が変わらないことを確認する。
-  workspace で cargo profile が別の root にある場合、または独自 profile が必要な場合は
-  opt-in せず、プロジェクト設定を保持する。
+- ルートの `Cargo.toml` の `[profile.release]` は `lto = "thin"` と `strip = true` を使う。
+  既存の設定と競合した場合は、同じセクションを重複させずに製品固有の項目を残す。
 
 Copier の version 回答は初回生成値であり、製品の現在のリリースバージョン
 ではない。更新時は版、lockfile、追加設定が保持されたことと、既存の
