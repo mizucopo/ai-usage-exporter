@@ -14,12 +14,9 @@ jobs:
         include:
           - platform: linux/amd64
             runner: ubuntu-latest
-            emulated: false
           - platform: linux/arm64
-            runner: ubuntu-latest
-            emulated: true
+            runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
-
     env:
       DOCKERFILE_PATH: "Dockerfile"
       DOCKER_BUILD_CONTEXT: "."
@@ -37,11 +34,6 @@ jobs:
         if: hashFiles('.github/scripts/docker-quality-hook.sh') != ''
         timeout-minutes: 10
         run: bash -- .github/scripts/docker-quality-hook.sh before
-      - name: Set up QEMU for ARM64
-        if: matrix.emulated
-        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
-        with:
-          platforms: arm64
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Run Docker build checks
