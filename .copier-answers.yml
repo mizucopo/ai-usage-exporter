@@ -1,10 +1,7 @@
-_commit: 9b5df1c
+_commit: 5faa7fa
 _src_path: gh:mizucopo/repo-template
 author_email: mizu.copo@gmail.com
 author_name: みず
-docker_quality_targets:
-- amd64
-- arm64-qemu
 docker_registry: mizucopo
 docker_version_scheme: semver
 project_description: AI usage exporter
