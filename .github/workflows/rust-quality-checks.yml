@@ -13,6 +13,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install Rust toolchain
         run: rustup show
@@ -23,67 +25,78 @@ jobs:
           cargo fmt --all --check
           cargo clippy --locked --all-targets --all-features -- -D warnings
           cargo test --locked --all-targets --all-features
+          cargo build --release --locked
+          if compgen -G 'tests/test_*.py' > /dev/null; then
+            python3 -m unittest discover -s tests -p 'test_*.py' -v
+          fi
 
-  distribution-targets:
-    runs-on: ubuntu-latest
-    outputs:
-      matrix: ${{ steps.targets.outputs.matrix }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Set up Python for distribution settings
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.14"
-      - name: Read configured native targets
-        id: targets
-        run: python -I .github/scripts/rust-native-pr.py matrix
-
-  native-distribution:
-    needs: distribution-targets
+  native-pr-checks:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(needs.distribution-targets.outputs.matrix) }}
+        include:
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-latest
+          - target: x86_64-pc-windows-msvc
+            runner: windows-latest
+          - target: aarch64-pc-windows-msvc
+            runner: windows-11-arm
+          - target: aarch64-apple-darwin
+            runner: macos-latest
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     defaults:
       run:
         shell: bash
+    env:
+      NATIVE_PR_TARGET: ${{ matrix.target }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Set up Python for distribution checks
+
+      - name: Set up Python for Rust packaging
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.14"
+
       - name: Install native Rust target
         run: |
           rustup show
           rustup target add "$NATIVE_PR_TARGET"
-        env:
-          NATIVE_PR_TARGET: ${{ matrix.target }}
+
+      - name: Run project preflight
+        if: hashFiles('scripts/native-pr-hook.sh') != ''
+        timeout-minutes: 5
+        shell: bash
+        run: bash scripts/native-pr-hook.sh before
+
       - name: Run additional native quality gates
-        if: matrix.target != 'x86_64-unknown-linux-gnu'
+        if: matrix.target != 'x86_64-unknown-linux-gnu' && hashFiles('tests/release_smoke.py') != ''
         timeout-minutes: 15
         run: |
           cargo fmt --all --check
           cargo clippy --locked --all-targets --all-features -- -D warnings
           cargo test --locked --all-targets --all-features
 
-      - name: Verify packaged Rust application
+      - name: Build, verify and smoke Rust distribution
         timeout-minutes: 20
         env:
-          NATIVE_PR_TARGET: ${{ matrix.target }}
-          NATIVE_PR_ARTIFACT_DIR: ${{ runner.temp }}/native-distribution
+          NATIVE_PR_ARTIFACT_DIR: ${{ runner.temp }}/native-pr-artifacts
         run: python -I .github/scripts/rust-native-pr.py
-      - name: Retain verified distribution
+
+      - name: Retain verified PR distribution
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ format('native-distribution-{0}', matrix.target) }}
-          path: ${{ runner.temp }}/native-distribution/${{ matrix.target }}
+          name: ${{ format('native-pr-{0}', matrix.target) }}
+          path: ${{ runner.temp }}/native-pr-artifacts/rust-release-${{ matrix.target }}
           if-no-files-found: error
+          overwrite: true
+      - name: Run project native verification
+        if: hashFiles('scripts/native-pr-hook.sh') != ''
+        timeout-minutes: 5
+        env:
+          NATIVE_PR_ARTIFACT_DIR: ${{ runner.temp }}/native-pr-artifacts
+        shell: bash
+        run: bash scripts/native-pr-hook.sh after

@@ -203,17 +203,25 @@ def build_rust_distribution(git, plan, release_sha, target, directory):
         platform.system() == system and machine == architecture,
         "Rust distribution requires a native runner for build and startup smoke",
     )
+    require(
+        (Path(git.root) / "Cargo.lock").is_file(),
+        "Commit Cargo.lock before building distributions",
+    )
     package = rust_package(git)
     metadata = json.loads(
-        run("cargo", "metadata", "--no-deps", "--format-version=1", cwd=git.root)
+        run(
+            "cargo",
+            "metadata",
+            "--locked",
+            "--no-deps",
+            "--format-version=1",
+            cwd=git.root,
+        )
     )
     entry = next(p for p in metadata["packages"] if p["name"] == package)
     targets = [t for t in entry["targets"] if "bin" in t["kind"]]
     binaries = []
     if targets:
-        # The old quality gate created an optional lock before the locked build.
-        if not (Path(git.root) / "Cargo.lock").exists():
-            run("cargo", "generate-lockfile", cwd=git.root)
         build = run(
             "cargo",
             "build",
@@ -362,8 +370,7 @@ def rust_deliverables(git, plan, release_sha, directory):
         deliverables.append(archive)
     return deliverables
 
-CONFIGURED_TARGETS = ["x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc", "aarch64-apple-darwin"]
-PACKAGED_SMOKE = "tests/release_smoke.py"
+CONFIGURED_TARGETS = list(RUST_TARGETS)
 
 
 def configured_spec(root):
@@ -376,7 +383,7 @@ def configured_spec(root):
             spec = rust_config(release_rust)
             require(
                 set(spec["targets"]) == set(CONFIGURED_TARGETS),
-                "Rust release targets differ from the generated PR matrix; update the Copier answers",
+                "Rust release targets differ from the four native PR targets",
             )
     return spec
 
@@ -385,11 +392,6 @@ def selected_spec(root, target):
     spec = configured_spec(root)
     require(target in spec["targets"], "Rust native PR target is not selected")
     return {**spec, "targets": [target]}
-
-
-def matrix(root):
-    spec = configured_spec(root)
-    return [{"target": target, "runner": RUST_TARGETS[target][0]} for target in spec["targets"]]
 
 
 def verify(root, target, artifacts):
@@ -401,33 +403,28 @@ def verify(root, target, artifacts):
     commit = run("git", "rev-parse", "HEAD", cwd=root).decode().strip()
     require(re.fullmatch(r"[0-9a-f]{40}", commit), "Could not identify the checked-out commit")
     tag = f"pr-{commit[:12]}"
-    if PACKAGED_SMOKE:
+    smoke = root / "tests/release_smoke.py"
+    has_smoke = smoke.is_file()
+    if has_smoke:
         tag = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
     plan = {"release_tag": tag, "rust": selected_spec(root, target)}
     validation_name = f"rust-release-{target}"
-    archive_dir = artifacts / (target if PACKAGED_SMOKE else validation_name)
     with tempfile.TemporaryDirectory() as work:
         work_dir = Path(work)
         build_rust_distribution(git, plan, commit, target, work_dir)
-        if PACKAGED_SMOKE:
+        if has_smoke:
             run(
-                sys.executable, "-I", PACKAGED_SMOKE, "--target", target,
+                sys.executable, "-I", str(smoke), "--target", target,
                 "--output", str(work_dir), "--verify-existing", cwd=root,
             )
         (work_dir / target).rename(work_dir / validation_name)
         rust_deliverables(git, plan, commit, work_dir)
         artifacts.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(work_dir / validation_name, archive_dir)
+        shutil.copytree(work_dir / validation_name, artifacts / validation_name)
 
 
 def main():
     try:
-        if sys.argv[1:] == ["matrix"]:
-            require(PACKAGED_SMOKE, "Native PR matrix output is for packaged validation")
-            target_matrix = json.dumps(matrix(Path.cwd()))
-            with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
-                output.write("matrix=" + target_matrix + "\n")
-            return 0
         require(not sys.argv[1:], "Unknown native PR argument")
         verify(
             Path.cwd(),
