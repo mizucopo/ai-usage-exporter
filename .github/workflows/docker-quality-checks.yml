@@ -24,7 +24,6 @@ jobs:
       DOCKERFILE_PATH: "Dockerfile"
       DOCKER_BUILD_CONTEXT: "."
       LOCAL_IMAGE: repo-template-smoke:${{ github.sha }}
-      DOCKER_SMOKE_COMMAND: ""
       DOCKER_QUALITY_PLATFORM: ${{ matrix.platform }}
       DOCKER_TEST_IMAGE: repo-template-test:${{ github.sha }}
     steps:
@@ -74,9 +73,12 @@ jobs:
           load: true
           push: false
           tags: ${{ env.LOCAL_IMAGE }}
-      - name: Run Docker smoke test
-        if: ${{ env.DOCKER_SMOKE_COMMAND != '' }}
-        run: docker run --rm --platform "$DOCKER_QUALITY_PLATFORM" --network none --entrypoint sh "$LOCAL_IMAGE" -eu -c "$DOCKER_SMOKE_COMMAND"
+      - name: Run repository Docker smoke tests
+        if: hashFiles('tests/docker_smoke.sh') != ''
+        timeout-minutes: 10
+        env:
+          DOCKER_DEFAULT_PLATFORM: ${{ matrix.platform }}
+        run: bash -- tests/docker_smoke.sh "$LOCAL_IMAGE"
 
       - name: Run repository post-build checks
         if: hashFiles('.github/scripts/docker-quality-hook.sh') != ''
