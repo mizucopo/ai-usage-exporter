@@ -1,14 +1,29 @@
-# Exclude every build input unless the project explicitly allows it.
+# Common build inputs. Start closed, then admit only source and public test data.
 **
 !Dockerfile
+!README.md
 !Cargo.toml
 !Cargo.lock
 !rust-toolchain.toml
+!pyproject.toml
+!uv.lock
+!.python-version
 !src/
-!src/**
+src/**
+!src/**/*.py
+!src/**/*.rs
+!src/**/*.sh
+!tests/
+tests/**
+!tests/*.rs
+!tests/fixtures/public/**
 **/.git
+**/.git/**
 **/.env
 **/.env.*
+**/.env*/**
 **/__pycache__
+**/__pycache__/**
 **/*.py[cod]
 **/.venv
+**/.venv/**

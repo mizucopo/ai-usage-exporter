@@ -291,6 +291,13 @@ def managed_values(name, key, configs):
 def differences(base, head, old, new, updated_base, rules):
     local_workflows, local_keys = rules
     failures = []
+    dockerignore = new.read(".dockerignore")
+    if dockerignore is not None:
+        if head.read(".dockerignore") != dockerignore:
+            failures.append(".dockerignore")
+        failures.extend(sorted(
+            name for name in head.files if name.endswith(".dockerignore") and name != ".dockerignore"
+        ))
     for name in sorted(set(base.files) | set(head.files) | old.files | new.files | EXACT):
         is_workflow = (name.startswith(".github/workflows/") and
                        name.lower().endswith((".yml", ".yaml")))
