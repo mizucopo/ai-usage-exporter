@@ -30,6 +30,10 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Run repository release checks
+        if: hashFiles('tests/docker_release_checks.sh') != ''
+        timeout-minutes: 10
+        run: bash -- tests/docker_release_checks.sh
       - name: Run repository pre-build checks
         if: hashFiles('.github/scripts/docker-quality-hook.sh') != ''
         timeout-minutes: 10

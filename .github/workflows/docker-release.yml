@@ -394,6 +394,19 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           BUILT_IMAGE_DIGEST: ${{ steps.build-image.outputs.digest }}
         run: python3 -I .github/scripts/release.py image-stage-verify
+      - name: Verify candidate platforms
+        if: steps.release-state.outputs.tag_exists != 'true'
+        shell: bash
+        env:
+          DIGEST: ${{ steps.verified-image.outputs.digest }}
+          EXPECTED_PLATFORMS: '["linux/amd64", "linux/arm64"]'
+        run: |
+          docker buildx imagetools inspect --raw "mizucopo/ai-usage-exporter@$DIGEST" |
+            jq -es --argjson expected "$EXPECTED_PLATFORMS" '
+              length == 1 and
+              ([.[0].manifests[].platform | select(.os != "unknown") | .os + "/" + .architecture]
+               | sort == ($expected | sort))
+            '
       - name: Smoke test candidate image
         if: steps.release-state.outputs.tag_exists != 'true'
         env:
@@ -429,7 +442,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_ID: ${{ steps.create-release.outputs.release_id || steps.release-state.outputs.release_id }}
-
           BUILD_RUST_BINARY: "true"
           RUST_RELEASE_DIR: ${{ runner.temp }}/rust-release
         run: python3 -I .github/scripts/release.py distribution
