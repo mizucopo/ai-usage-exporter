@@ -5,7 +5,6 @@
 - `Cargo.lock` をコミットしてください。Linux で fmt と `--locked` 付きの Clippy・テストを実行します。
 - `rust_quality_tools` で Linux のルート Rust 品質チェックに必要なツールを選びます。既定の `[]` ではインストール手順を生成しません。
   `ffmpeg` は FFmpeg と ffprobe、`imagemagick` は ImageMagick、`jq` は jq を用意します。複数使う場合は `rust_quality_tools: [ffmpeg, jq]` のように指定します。
-- `tests/test_*.py` があれば Python 標準の unittest も実行します。アプリ向け Python 設定は不要です。
 - Linux では `cargo build --release --locked` で Thin LTO と strip を使ったビルドも検証します。
 
 ## Rust CLI の配布検証
