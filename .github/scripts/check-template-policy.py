@@ -2,6 +2,7 @@
 """Check changed Copier-managed settings against a canonical template render."""
 
 import argparse
+import base64
 import json
 import re
 import shutil
@@ -23,6 +24,7 @@ CHECKER = ".github/scripts/check-template-policy.py"
 DEPENDABOT = ".github/dependabot.yml"
 COMPOSE_FILES = {"compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml"}
 COMPOSE_MARKER = "repo_template_compose_detected"
+TAURI_CONFIG = "src-tauri/tauri.conf.json"
 WORKFLOW_PATH = re.compile(r"\.github/workflows/[A-Za-z0-9][A-Za-z0-9_.-]*\.ya?ml\Z")
 MISSING = object()
 TS_ROOT = "tsconfig.json"
@@ -170,6 +172,35 @@ def answers(tree):
     if value.get("use_repo_template_policy", True) is not True:
         raise PolicyViolation("the active repo-template policy cannot be disabled in a candidate PR")
     return rev, {key: v for key, v in value.items() if not key.startswith("_")}
+
+
+def verify_updater(tree, values):
+    if values.get("use_tauri") is not True:
+        return
+    config = parsed(TAURI_CONFIG, tree.read(TAURI_CONFIG))
+    plugins = config.get("plugins", {})
+    if not isinstance(plugins, dict):
+        raise PolicyViolation(f"{TAURI_CONFIG}: invalid plugins")
+    if values.get("release_type") != "tauri":
+        if "updater" in plugins:
+            raise PolicyViolation(f"{TAURI_CONFIG}: Updater requires Tauri distribution")
+        return
+    updater = plugins.get("updater")
+    key = updater.get("pubkey") if isinstance(updater, dict) else None
+    try:
+        lines = base64.b64decode(key, validate=True).splitlines() if isinstance(key, str) else []
+        packet = base64.b64decode(lines[1], validate=True) if len(lines) == 2 else b""
+    except ValueError as error:
+        raise PolicyViolation(f"{TAURI_CONFIG}: invalid plugins.updater.pubkey") from error
+    if not (len(packet) == 42 and packet.startswith(b"Ed")
+            and lines[0].startswith(b"untrusted comment: minisign public key")):
+        raise PolicyViolation(f"{TAURI_CONFIG}: invalid plugins.updater.pubkey")
+    if updater.get("endpoints") != [] or updater.get("requireSignedVersion") is not True:
+        raise PolicyViolation(f"{TAURI_CONFIG}: expected empty updater endpoints and requireSignedVersion=true")
+    bundle = config.get("bundle") or {}
+    mac_files = (bundle.get("macOS") or {}).get("files") or {}
+    if any(dest.removeprefix("./").startswith("Resources/licenses/") for dest in mac_files):
+        raise PolicyViolation(f"{TAURI_CONFIG}: move macOS licenses to bundle.resources for AppImage")
 
 
 def sha_at(repo, name):
@@ -374,6 +405,7 @@ def check(base_path, head_path, canonical, head_commit=None):
                          "\n- ".join(added_exceptions))
     before, old_values = answers(base)
     after, new_values = answers(head)
+    verify_updater(head, new_values)
     old_sha, new_sha = sha_at(canonical, before), sha_at(canonical, after)
     ancestor(canonical, old_sha, new_sha)
     ancestor(canonical, new_sha, "HEAD")
