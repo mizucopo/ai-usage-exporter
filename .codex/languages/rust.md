@@ -1,6 +1,13 @@
 # Rust guidance
 
-Run the Rust quality checks from the repository root:
+Run commands from the repository root.
+
+## Root Rust project
+
+For a new project without a root `Cargo.lock`, run `cargo generate-lockfile` and commit the lockfile.
+For a CLI, use `cargo run --locked` to run the default binary.
+
+Run these checks for the root crate.
 
 ```bash
 cargo fmt --all --check
