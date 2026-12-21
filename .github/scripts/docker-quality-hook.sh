@@ -4,7 +4,7 @@ set -euo pipefail
 case "${1:-}" in
   before|cleanup) ;;
   after)
-    docker run --rm --platform "${DOCKER_QUALITY_PLATFORM:?}" \
+    docker run --rm --network none --platform "${DOCKER_QUALITY_PLATFORM:?}" \
       --mount "type=bind,source=$PWD/.github/scripts/docker-smoke.sh,target=/tmp/smoke.sh,readonly" \
       --entrypoint sh "${LOCAL_IMAGE:?}" /tmp/smoke.sh
     ;;
