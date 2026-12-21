@@ -169,7 +169,7 @@ cargo run --locked --bin ai-usage-exporter
 
 ローカル実行には `PATH` 上の Codex CLI とログイン済みの `CODEX_HOME` が必要です。実装は `src/`、テストは `tests/` に配置します。
 
-Dockerfile、`Cargo.toml` の依存関係、`Cargo.lock`、`.dockerignore` のアプリケーション入力の許可項目は、このリポジトリで管理します。それ以外の生成ファイルは Copier の標準出力を採用しています。Docker の `COPY` 対象を追加するときは `.dockerignore` の許可項目も更新してください。
+`Dockerfile`、`Cargo.toml` の依存関係、`Cargo.lock` はこのリポジトリで管理します。`.dockerignore` は Copier が管理します。Docker の `COPY` 対象を追加するときは、[Docker のビルド入力](docs/docker-build-context.md)に沿ってファイルを配置してください。許可範囲を広げる場合は、`repo-template` で共通ルールとビルドテストを更新し、`copier update` で取り込みます。
 
 ## Docker Hub への公開
 
