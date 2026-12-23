@@ -2,6 +2,67 @@
 
 Codex の5時間・週間の利用制限について、残量とリセットまでの時間を Prometheus に公開する Rust のカスタムエクスポーターです。単一の ChatGPT アカウントを対象に、Codex CLI の `account/rateLimits/read` で取得した情報を `/metrics` から公開します。
 
+## Docker で起動
+
+[Docker Hub の公開イメージ](https://hub.docker.com/r/mizucopo/ai-usage-exporter) は `linux/amd64` と `linux/arm64` に対応し、Codex CLI を同梱しています。ソースの取得やビルドは不要です。
+
+### 1. 公開イメージを取得
+
+[最新安定版の GitHub Release](https://github.com/mizucopo/ai-usage-exporter/releases/latest) の **Docker Images** 欄で、`docker pull` に続く固定タグ付きのイメージ名を確認します。その値を `IMAGE` に設定し、通常起動まで同じシェルで実行してください。以下は `0.5.6` の例です。
+
+```bash
+IMAGE=mizucopo/ai-usage-exporter:0.5.6
+docker pull "$IMAGE"
+```
+
+### 2. 初回認証
+
+認証情報を保存する専用の永続ボリュームを作成します。ログインと通常起動では、同じユーザー（UID/GID `10001`）がこのボリュームを `CODEX_HOME`（`/var/lib/codex`）として使います。Codex CLI が認証情報をファイルに保存・更新できるよう、書き込み可能な状態で使ってください。
+
+```bash
+docker volume create ai-usage-exporter-codex
+docker run --rm -it \
+  -v ai-usage-exporter-codex:/var/lib/codex \
+  --entrypoint codex "$IMAGE" \
+  -c 'cli_auth_credentials_store="file"' login --device-auth
+```
+
+表示された案内に従ってブラウザーで ChatGPT アカウントにログインし、ターミナルで認証の完了を確認します。
+
+### 3. 通常起動
+
+次の例では、Docker ホストからのみアクセスできるようにポートを公開します。別のコンテナーから収集する場合は、Prometheus とエクスポーターを同じユーザー定義の Docker ネットワークに接続してください。
+
+```bash
+docker run -d --name ai-usage-exporter \
+  -p 127.0.0.1:9173:9173 \
+  -v ai-usage-exporter-codex:/var/lib/codex \
+  "$IMAGE"
+```
+
+### 4. 利用制限の取得を確認
+
+```bash
+curl -fsS http://127.0.0.1:9173/metrics
+```
+
+出力に **`ai_usage_exporter_scrape_success 1.0`** があれば取得成功です。認証や通信に失敗しても HTTP は応答します。`ai_usage_exporter_scrape_success 0.0` の場合は `docker logs ai-usage-exporter` でエラーの分類を確認してください。
+
+### 再認証
+
+起動時の固定タグをコンテナーから取得し、エクスポーターを停止します。初回と同じボリュームを使って再度ログインしてください。
+
+```bash
+IMAGE=$(docker inspect --format '{{.Config.Image}}' ai-usage-exporter)
+docker stop ai-usage-exporter
+docker run --rm -it \
+  -v ai-usage-exporter-codex:/var/lib/codex \
+  --entrypoint codex "$IMAGE" \
+  -c 'cli_auth_credentials_store="file"' login --device-auth
+```
+
+認証が完了したら `docker start ai-usage-exporter` で既存のコンテナーを起動し、手順4で再度確認します。
+
 ## バイナリで起動
 
 [GitHub Releases](https://github.com/mizucopo/ai-usage-exporter/releases) で対象のリリースを開き、Assets から自分の OS / CPU に合う archive と、archive 名の末尾に `.sha256` が付いたファイルを取得します。ファイル名の `<tag>` は選んだリリースのタグに置き換えます。古いリリースでは、対応する archive や `.sha256` がない場合があります。
@@ -60,31 +121,6 @@ export AI_USAGE_EXPORTER_PORT=9173
 起動引数は単独の `--help` / `-h`、または `--version` / `-V` のみ対応します。引数なしで通常起動します。未知のオプション・位置引数・余分な引数は、標準エラーに使い方を表示して終了コード `2` で終了し、サーバーを起動しません。ポートなどの設定は起動引数ではなく環境変数で指定してください。
 
 PR CI は4対象の native runner で、mock CLI による通信・`/metrics`・キャッシュ・停止、および配布 archive の checksum・展開・起動を検証します。これは実アカウント・一般利用者の実機での確認とは別です。実認証・課金 API はテストで使用しません。
-
-## Docker で起動
-
-イメージには Codex CLI `0.153.4` の公式 Linux musl バイナリを SHA-256 検証して同梱します。Dockerfile は `linux/amd64` と `linux/arm64` に対応します。最終イメージは Alpine と Rust の実行バイナリ、Codex CLI、CA 証明書で構成します。
-
-```bash
-docker build --check .
-docker build -t ai-usage-exporter:local .
-docker volume create ai-usage-exporter-codex
-
-# 初回のみ実行し、表示された案内に従って ChatGPT アカウントでログイン
-docker run --rm -it \
-  -v ai-usage-exporter-codex:/var/lib/codex \
-  --entrypoint codex ai-usage-exporter:local \
-  -c 'cli_auth_credentials_store="file"' login --device-auth
-
-docker run -d --name ai-usage-exporter \
-  -p 9173:9173 \
-  -v ai-usage-exporter-codex:/var/lib/codex \
-  ai-usage-exporter:local
-
-curl http://localhost:9173/metrics
-```
-
-認証情報の保存先は書き込み可能な専用 `CODEX_HOME` ボリュームです。ログインと通常起動は同じユーザー（UID/GID `10001`）で動作し、認証情報の保存・更新は Codex CLI に任せます。エクスポーターもファイルへの認証保存を指定します。認証未設定でも HTTP は起動し、メトリックスで取得失敗を報告します。再ログインする場合も同じログインコマンドとボリュームを使用してください。
 
 ## 設定
 
@@ -168,6 +204,17 @@ cargo run --locked --bin ai-usage-exporter
 ```
 
 ローカル実行には `PATH` 上の Codex CLI とログイン済みの `CODEX_HOME` が必要です。実装は `src/`、テストは `tests/` に配置します。
+
+### Docker イメージのローカルビルド（開発・検証用）
+
+ソースの変更を検証する場合は、リポジトリのルートで公開版と区別できる `:local` タグを付けてビルドします。
+
+```bash
+docker build --check .
+docker build -t ai-usage-exporter:local .
+```
+
+Dockerfile は Codex CLI `0.153.4` の公式 Linux musl バイナリを SHA-256 で検証します。最終イメージは Alpine と Rust の実行バイナリ、Codex CLI、CA 証明書で構成します。
 
 `Dockerfile`、`Cargo.toml` の依存関係、`Cargo.lock` はこのリポジトリで管理します。`.dockerignore` は Copier が管理します。Docker の `COPY` 対象を追加するときは、[Docker のビルド入力](docs/docker-build-context.md)に沿ってファイルを配置してください。許可範囲を広げる場合は、`repo-template` で共通ルールとビルドテストを更新し、`copier update` で取り込みます。
 
