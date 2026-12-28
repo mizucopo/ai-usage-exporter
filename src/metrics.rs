@@ -3,7 +3,7 @@
 use std::fmt::{self, Write};
 use std::future::Future;
 use std::io::Write as _;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Map, Value};
 use tokio::sync::Mutex;
@@ -119,17 +119,7 @@ pub struct UsageCollector {
     cache: Mutex<CachedUsage>,
 }
 
-impl Default for UsageCollector {
-    fn default() -> Self {
-        Self::new(Duration::from_secs(300))
-    }
-}
-
 impl UsageCollector {
-    pub fn new(cache_ttl: Duration) -> Self {
-        Self::with_cache_ttl_seconds(cache_ttl.as_secs_f64())
-    }
-
     /// Preserve the configured seconds without Duration range or precision limits.
     pub fn with_cache_ttl_seconds(cache_ttl: f64) -> Self {
         let started = Instant::now();
@@ -142,15 +132,6 @@ impl UsageCollector {
             },
             move || started.elapsed().as_secs_f64(),
         )
-    }
-
-    /// Inject clocks for deterministic compatibility tests and clock-boundary cases.
-    pub fn with_clocks(
-        cache_ttl: Duration,
-        wall_time: impl Fn() -> f64 + Send + Sync + 'static,
-        monotonic: impl Fn() -> f64 + Send + Sync + 'static,
-    ) -> Self {
-        Self::with_clocks_seconds(cache_ttl.as_secs_f64(), wall_time, monotonic)
     }
 
     /// Inject clocks while retaining the legacy positive finite seconds contract.
@@ -294,6 +275,7 @@ mod tests {
         Arc, Mutex as StdMutex,
         atomic::{AtomicUsize, Ordering},
     };
+    use std::time::Duration;
 
     use serde_json::json;
     use tokio::sync::Notify;
@@ -314,11 +296,11 @@ mod tests {
             clock.1 += seconds;
         }
 
-        fn collector(&self, ttl: u64) -> UsageCollector {
+        fn collector(&self, ttl: f64) -> UsageCollector {
             let wall = self.clone();
             let mono = self.clone();
-            UsageCollector::with_clocks(
-                Duration::from_secs(ttl),
+            UsageCollector::with_clocks_seconds(
+                ttl,
                 move || wall.0.lock().unwrap().0,
                 move || mono.0.lock().unwrap().1,
             )
@@ -353,7 +335,7 @@ mod tests {
 
     #[tokio::test]
     async fn exports_both_quotas_with_exact_help_types_and_labels() {
-        let collector = Clock::new(1000.0).collector(300);
+        let collector = Clock::new(1000.0).collector(300.0);
         let output = scrape(&collector, limits()).await;
         assert_eq!(
             output,
@@ -399,7 +381,7 @@ mod tests {
                         } else {
                             json!({"rateLimitsByLimitId": {"codex": bucket}})
                         };
-                        let output = scrape(&Clock::new(1000.0).collector(300), result).await;
+                        let output = scrape(&Clock::new(1000.0).collector(300.0), result).await;
                         assert!(output.contains(&format!(
                             "codex_rate_limit_remaining_ratio{{window=\"{label}\"}} 0.31"
                         )));
@@ -456,7 +438,7 @@ mod tests {
     #[tokio::test]
     async fn cache_reuses_quotas_but_countdown_advances_until_ttl_boundary() {
         let clock = Clock::new(1000.0);
-        let collector = clock.collector(300);
+        let collector = clock.collector(300.0);
         let requests = AtomicUsize::new(0);
         let fetch = || async {
             requests.fetch_add(1, Ordering::SeqCst);
@@ -477,7 +459,7 @@ mod tests {
     #[tokio::test]
     async fn failed_refresh_removes_old_samples_preserves_success_and_caches_failure() {
         let clock = Clock::new(1000.0);
-        let collector = clock.collector(60);
+        let collector = clock.collector(60.0);
         let requests = AtomicUsize::new(0);
         let fetch = || async {
             if requests.fetch_add(1, Ordering::SeqCst) == 1 {
@@ -508,7 +490,7 @@ mod tests {
     #[tokio::test]
     async fn refresh_to_one_quota_removes_absent_samples_and_preserves_cache() {
         let clock = Clock::new(1000.0);
-        let collector = clock.collector(6000);
+        let collector = clock.collector(6000.0);
         let bucket = StdMutex::new(legacy_bucket());
         let requests = AtomicUsize::new(0);
         let fetch = || async {
@@ -558,7 +540,7 @@ mod tests {
             let mut bucket = legacy_bucket();
             bucket["primary"] = invalid;
             let output = scrape(
-                &Clock::new(1000.0).collector(300),
+                &Clock::new(1000.0).collector(300.0),
                 json!({"rateLimits": bucket}),
             )
             .await;
@@ -621,7 +603,7 @@ mod tests {
         ] {
             let mut result = limits();
             result["rateLimitsByLimitId"]["codex"]["primary"][field] = value;
-            let output = scrape(&Clock::new(1000.0).collector(300), result).await;
+            let output = scrape(&Clock::new(1000.0).collector(300.0), result).await;
             assert_failed(&output);
             assert!(output.contains("ai_usage_exporter_last_success_timestamp_seconds 0.0"));
         }
@@ -639,14 +621,14 @@ mod tests {
             json!([]),
             json!(false),
         ] {
-            assert_failed(&scrape(&Clock::new(1000.0).collector(300), result).await);
+            assert_failed(&scrape(&Clock::new(1000.0).collector(300.0), result).await);
         }
     }
 
     #[tokio::test]
     async fn reset_expires_cache_early_without_refetch_loop() {
         let clock = Clock::new(1990.0);
-        let collector = clock.collector(300);
+        let collector = clock.collector(300.0);
         let requests = AtomicUsize::new(0);
         let fetch = || async {
             requests.fetch_add(1, Ordering::SeqCst);
@@ -672,7 +654,7 @@ mod tests {
     #[tokio::test]
     async fn wall_clock_reset_invalidates_cache_even_before_monotonic_ttl() {
         let clock = Clock::new(1000.0);
-        let collector = clock.collector(300);
+        let collector = clock.collector(300.0);
         scrape(&collector, limits()).await;
         clock.0.lock().unwrap().0 = 2000.0;
         assert_failed(&scrape(&collector, limits()).await);
@@ -681,7 +663,7 @@ mod tests {
     #[tokio::test]
     async fn validates_quotas_after_upstream_fetch_completes() {
         let clock = Clock::new(1990.0);
-        let collector = clock.collector(300);
+        let collector = clock.collector(300.0);
         let output = collector
             .collect_with(|| async {
                 clock.advance(10.0);
@@ -694,7 +676,7 @@ mod tests {
 
     #[tokio::test]
     async fn maximum_duration_does_not_overflow_cache_deadline() {
-        let collector = UsageCollector::with_clocks(Duration::MAX, || 1000.0, || 0.0);
+        let collector = Clock::new(1000.0).collector(Duration::MAX.as_secs_f64());
         assert_failed(
             &collector
                 .collect_with(|| async { Err::<Value, _>("Upstream failed") })
@@ -717,9 +699,7 @@ mod tests {
     #[tokio::test]
     async fn huge_finite_seconds_cache_failures_beyond_duration_range() {
         let clock = Clock::new(1000.0);
-        let mono = clock.clone();
-        let collector =
-            UsageCollector::with_clocks_seconds(1e300, || 1000.0, move || mono.0.lock().unwrap().1);
+        let collector = clock.collector(1e300);
         let requests = AtomicUsize::new(0);
         let fetch = || async {
             requests.fetch_add(1, Ordering::SeqCst);
@@ -735,12 +715,7 @@ mod tests {
     #[tokio::test]
     async fn tiny_positive_seconds_keep_precision_and_expire_after_clock_advances() {
         let clock = Clock::new(1000.0);
-        let mono = clock.clone();
-        let collector = UsageCollector::with_clocks_seconds(
-            1e-300,
-            || 1000.0,
-            move || mono.0.lock().unwrap().1,
-        );
+        let collector = clock.collector(1e-300);
         let requests = AtomicUsize::new(0);
         let fetch = || async {
             requests.fetch_add(1, Ordering::SeqCst);
@@ -762,7 +737,7 @@ mod tests {
 
     #[tokio::test]
     async fn simultaneous_scrapes_share_one_upstream_refresh() {
-        let collector = Arc::new(Clock::new(1000.0).collector(300));
+        let collector = Arc::new(Clock::new(1000.0).collector(300.0));
         let requests = Arc::new(AtomicUsize::new(0));
         let entered = Arc::new(Notify::new());
         let second_entered = Arc::new(Notify::new());

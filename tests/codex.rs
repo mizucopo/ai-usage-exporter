@@ -6,10 +6,7 @@ use ai_usage_exporter::codex::CodexClient;
 use serde_json::json;
 
 fn client(script: &str, timeout: f64) -> CodexClient {
-    CodexClient::with_command(
-        Duration::from_secs_f64(timeout),
-        vec!["sh".into(), "-c".into(), script.into()],
-    )
+    CodexClient::with_command_seconds(timeout, vec!["sh".into(), "-c".into(), script.into()])
 }
 
 const INITIALIZE: &str = r#"
@@ -60,10 +57,7 @@ async fn handles_eof_nonzero_exit_and_start_failure() {
     for script in ["exit 0", "exit 7", "read -r request; exit 7"] {
         assert!(client(script, 5.0).read_limits().await.is_err());
     }
-    let missing = CodexClient::with_command(
-        Duration::from_secs(1),
-        vec!["/secret-nonexistent-codex".into()],
-    );
+    let missing = CodexClient::with_command_seconds(1.0, vec!["/secret-nonexistent-codex".into()]);
     assert!(
         !missing
             .read_limits()
@@ -148,17 +142,9 @@ async fn cancelling_a_fetch_terminates_and_reaps_its_child() {
 #[tokio::test]
 async fn very_large_and_tiny_timeouts_preserve_valid_configuration_behavior() {
     let script = format!("{INITIALIZE}\nprintf '%s\\n' '{{\"id\":2,\"result\":{{}}}}'");
-    let unlimited =
-        CodexClient::with_command_seconds(1e300, vec!["sh".into(), "-c".into(), script]);
+    let unlimited = client(&script, 1e300);
     assert_eq!(unlimited.read_limits().await.unwrap(), json!({}));
-    let immediate = CodexClient::with_command_seconds(
-        1e-300,
-        vec![
-            "sh".into(),
-            "-c".into(),
-            "read -r request; read -r never".into(),
-        ],
-    );
+    let immediate = client("read -r request; read -r never", 1e-300);
     assert_eq!(
         immediate.read_limits().await.unwrap_err().to_string(),
         "Codex request timed out"

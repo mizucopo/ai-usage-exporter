@@ -1,6 +1,6 @@
 #![cfg(unix)]
 
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 
 use ai_usage_exporter::{codex::CodexClient, metrics::UsageCollector, server};
 use axum::{
@@ -18,15 +18,12 @@ async fn concurrent_http_scrapes_share_one_fetch_and_content_type() {
         counter.display()
     );
     let router = server::router(
-        Arc::new(UsageCollector::with_clocks(
-            Duration::from_secs(300),
+        Arc::new(UsageCollector::with_clocks_seconds(
+            300.0,
             || 1000.0,
             || 0.0,
         )),
-        CodexClient::with_command(
-            Duration::from_secs(5),
-            vec!["sh".into(), "-c".into(), script],
-        ),
+        CodexClient::with_command_seconds(5.0, vec!["sh".into(), "-c".into(), script]),
     );
     let mut tasks = Vec::new();
     for _ in 0..6 {
@@ -61,8 +58,8 @@ async fn concurrent_http_scrapes_share_one_fetch_and_content_type() {
 #[tokio::test]
 async fn authentication_or_process_failure_is_a_successful_http_scrape_with_failure_metrics() {
     let router = server::router(
-        Arc::new(UsageCollector::new(Duration::from_secs(300))),
-        CodexClient::with_command(Duration::from_secs(1), vec!["/nonexistent-codex".into()]),
+        Arc::new(UsageCollector::with_cache_ttl_seconds(300.0)),
+        CodexClient::with_command_seconds(1.0, vec!["/nonexistent-codex".into()]),
     );
     let response = router
         .oneshot(

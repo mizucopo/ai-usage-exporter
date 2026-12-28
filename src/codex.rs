@@ -30,10 +30,6 @@ pub struct CodexClient {
 }
 
 impl CodexClient {
-    pub fn new(timeout: Duration) -> Self {
-        Self::with_timeout_seconds(timeout.as_secs_f64())
-    }
-
     pub fn with_timeout_seconds(timeout: f64) -> Self {
         Self::with_command_seconds(
             timeout,
@@ -45,10 +41,6 @@ impl CodexClient {
                 "cli_auth_credentials_store=\"file\"".into(),
             ],
         )
-    }
-
-    pub fn with_command(timeout: Duration, command: Vec<String>) -> Self {
-        Self::with_command_seconds(timeout.as_secs_f64(), command)
     }
 
     pub fn with_command_seconds(timeout: f64, command: Vec<String>) -> Self {
