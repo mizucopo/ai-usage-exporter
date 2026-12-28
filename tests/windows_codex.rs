@@ -159,8 +159,8 @@ async fn native_start_and_eof_failures_are_sanitized() {
     let directory = tempfile::tempdir().unwrap();
     let pid_file = directory.path().join("child.pid");
     assert!(client("eof", &pid_file, 5.0).read_limits().await.is_err());
-    let missing = CodexClient::with_command(
-        Duration::from_secs(1),
+    let missing = CodexClient::with_command_seconds(
+        1.0,
         vec![
             directory
                 .path()
