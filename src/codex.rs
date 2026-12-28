@@ -43,10 +43,6 @@ impl CodexClient {
         )
     }
 
-    pub fn with_command(timeout: Duration, command: Vec<String>) -> Self {
-        Self::with_command_seconds(timeout.as_secs_f64(), command)
-    }
-
     pub fn with_command_seconds(timeout: f64, command: Vec<String>) -> Self {
         Self { timeout, command }
     }
