@@ -9,6 +9,7 @@ Consult the guides relevant to the task.
 - For Codex, select the [repository skill](docs/agents/skills.md) matching the requested scope. Use `mzz-finish-pr` for implementation and `mzz-apply-copier-pr` for routine template updates. For commit, PR creation or local Copier work alone, use the corresponding `mz-` skill and stop there.
 - Before staging or committing, follow the [commit guidelines](docs/agents/commits.md).
 - Use [CONTRIBUTING.md](CONTRIBUTING.md) from the fetched PR base for publication policy.
+- When adding or fixing features, changing documentation or reviewing those PRs, follow the [README and docs guide](docs/agents/readme.md).
 - [Rust checks](.codex/languages/rust.md) apply to the root `Cargo.toml`.
 - [Docker checks](docs/docker-build-context.md) cover the root `Dockerfile`, allowed build inputs and smoke tests.
 - Before changing terminology or architecture, read [the domain guide](docs/agents/domain.md).

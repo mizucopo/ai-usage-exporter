@@ -20,6 +20,7 @@ jobs:
     permissions:
       contents: write
       pull-requests: read
+      actions: read
     outputs:
       publish: ${{ steps.prepare.outputs.publish || 'false' }}
       release_sha: ${{ steps.prepare.outputs.release_sha }}
@@ -102,21 +103,24 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.14"
+      - name: Check current numbering and tag before rebuilding
+        id: numbering
+        run: python -I .github/scripts/release.py checkout-numbered
       - name: Install Rust toolchain
         run: rustup show
       - name: Build, archive and smoke Rust distribution
-        if: needs.prepare.outputs.finalized != 'true'
+        if: needs.prepare.outputs.finalized != 'true' && steps.numbering.outputs.tag_exists == 'false'
         env:
           RUST_RELEASE_DIR: ${{ runner.temp }}/rust-release
           GH_TOKEN: ${{ github.token }}
         run: python -I .github/scripts/release.py rust-build
       - name: Verify packaged product behavior
-        if: needs.prepare.outputs.finalized != 'true' && hashFiles('tests/release_smoke.py') != ''
+        if: needs.prepare.outputs.finalized != 'true' && steps.numbering.outputs.tag_exists == 'false' && hashFiles('tests/release_smoke.py') != ''
         env:
           RUST_RELEASE_DIR: ${{ runner.temp }}/rust-release
         run: python -I tests/release_smoke.py --target "$RUST_RELEASE_TARGET" --output "$RUST_RELEASE_DIR" --verify-existing
       - name: Retain verified Rust distribution
-        if: needs.prepare.outputs.finalized != 'true'
+        if: needs.prepare.outputs.finalized != 'true' && steps.numbering.outputs.tag_exists == 'false'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ format('rust-release-{0}', matrix.target) }}
@@ -148,6 +152,7 @@ jobs:
     if: needs.prepare.outputs.publish == 'true'
     runs-on: ubuntu-latest
     outputs:
+      tag_oid: ${{ steps.finalize.outputs.tag_oid }}
       is_prerelease: ${{ steps.metadata.outputs.is_prerelease }}
       has_latest_image: ${{ steps.metadata.outputs.has_latest_image }}
     env:
@@ -164,6 +169,8 @@ jobs:
 
       - name: Verify numbering commit and read publication data
         env:
+          RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
           GH_TOKEN: ${{ github.token }}
         run: |
           export RELEASE_PLAN_OUTPUT="$RUNNER_TEMP/release-plan.json"
@@ -423,6 +430,7 @@ jobs:
             -u AWS_ACCESS_KEY_ID -u AWS_SECRET_ACCESS_KEY -u AWS_SESSION_TOKEN \
             bash -- tests/docker_smoke.sh release-check
       - name: Finalize Git tag and publish verified image
+        id: finalize
         env:
           GH_TOKEN: ${{ github.token }}
           VERIFIED_IMAGE_DIGEST: ${{ steps.verified-image.outputs.digest }}
@@ -461,6 +469,8 @@ jobs:
 
       - name: Verify numbering commit and read publication data
         env:
+          RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
           GH_TOKEN: ${{ github.token }}
         run: |
           export RELEASE_PLAN_OUTPUT="$RUNNER_TEMP/release-plan.json"
@@ -516,6 +526,8 @@ jobs:
 
       - name: Verify numbering commit and read publication data
         env:
+          RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
           GH_TOKEN: ${{ github.token }}
         run: |
           export RELEASE_PLAN_OUTPUT="$RUNNER_TEMP/release-plan.json"
@@ -532,3 +544,34 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RUST_RELEASE_DIR: ${{ runner.temp }}/rust-release
         run: python3 -I .github/scripts/release.py image-owner-complete
+
+  cleanup-candidate:
+    name: cleanup-candidate ${{ needs.prepare.outputs.release_sha }} ${{ needs.release.outputs.tag_oid }}
+    needs: [prepare, rust-builds, docker-release-checks, release, promote-latest, cleanup-image-owners]
+    if: >-
+      ${{ !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.publish == 'true' &&
+      needs.release.result == 'success' &&
+      needs.rust-builds.result == 'success' &&
+      needs.docker-release-checks.result == 'success' && needs.cleanup-image-owners.result == 'success' &&
+      ((needs.release.outputs.is_prerelease == 'false' && needs.release.outputs.has_latest_image == 'true' && needs.promote-latest.result == 'success') ||
+      ((needs.release.outputs.is_prerelease == 'true' || needs.release.outputs.has_latest_image == 'false') && needs.promote-latest.result == 'skipped'))
+      }}
+    permissions:
+      contents: write
+      actions: read
+    runs-on: ubuntu-latest
+    env:
+      RELEASE_SHA: ${{ needs.prepare.outputs.release_sha }}
+      RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
+      RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+      RELEASE_TAG_OID: ${{ needs.release.outputs.tag_oid }}
+    steps:
+      - name: Checkout release control code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - name: Verify publication and remove this run's candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I .github/scripts/release.py cleanup-candidate

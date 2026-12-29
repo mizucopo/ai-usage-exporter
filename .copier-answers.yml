@@ -1,5 +1,6 @@
-_commit: 28ebc86
+_commit: e20bdb9fdd84e1b2e1ff0a67c00f3b8408ca6dac
 _src_path: gh:mizucopo/repo-template
+accept_contributions: false
 author_email: mizu.copo@gmail.com
 author_name: みず
 docker_registry: mizucopo
